@@ -3,11 +3,10 @@ Hardware Telemetry & Zero-OOM Auto-Downshift Probe for Bonsai.
 """
 
 from dataclasses import dataclass
-import os
 import platform
 import shutil
 import subprocess
-from typing import Dict, Any, Optional
+from typing import Dict
 import psutil
 from bonsai.core.constants import get_resolved_model_path
 

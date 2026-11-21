@@ -4,12 +4,10 @@ Executes real local fine-tuning on consumer silicon with Zero-OOM protection and
 """
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Dict, Any, Optional, Callable
 from rich.console import Console
-from bonsai.core.constants import DEFAULT_SYSTEM_DIRECTIVE
 
 console = Console(force_terminal=True, legacy_windows=False)
 

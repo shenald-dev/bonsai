@@ -10,6 +10,7 @@ from typing import List, Tuple, Dict, Any, Set, Optional
 from bonsai.core.teacher import CultivatedPair, TeacherEngine
 from bonsai.core.ingest import DocumentBlock
 from bonsai.core.constants import DEFAULT_SYSTEM_DIRECTIVE
+from bonsai.core.curator import DataCurator
 
 def cultivate_and_split_zero_leakage(
     blocks: List[DocumentBlock],
@@ -43,6 +44,10 @@ def cultivate_and_split_zero_leakage(
         if norm and norm not in seen_inputs:
             seen_inputs.add(norm)
             unique_scenarios.append(p)
+
+    # Quality Curation pass (Shannon entropy, length, schema validation, near-duplicate pruning)
+    curator = DataCurator()
+    unique_scenarios, curation_stats = curator.curate(unique_scenarios)
 
     total_scenarios = len(unique_scenarios)
     if total_scenarios < 2:
@@ -95,6 +100,7 @@ def cultivate_and_split_zero_leakage(
         "augmented_train_pairs": len(train_pairs),
         "exam_pairs": len(exam_pairs),
         "overlap_count": len(overlap),
+        "curation_stats": curation_stats,
         "train_path": str(train_path),
         "exam_path": str(exam_path)
     }

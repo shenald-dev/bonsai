@@ -3,7 +3,6 @@ Tests for Zero Data Leakage Split & Holdout Verification in Bonsai.
 """
 
 import json
-from pathlib import Path
 from bonsai.core.ingest import DocumentBlock
 from bonsai.core.teacher import TeacherEngine
 from bonsai.core.holdout import cultivate_and_split_zero_leakage

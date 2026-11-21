@@ -3,7 +3,7 @@ Tests for Bonsai Web Server & OpenAI-Compatible API Endpoints.
 """
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from io import BytesIO
 from bonsai.web_server import BonsaiServer, create_handler_class
 
@@ -105,3 +105,70 @@ def test_handler_endpoints(tmp_path):
     assert chat_resp["choices"][0]["message"]["content"] == "Hello from Bonsai!"
     assert chat_resp["usage"]["total_tokens"] == 15
     assert "bonsai_telemetry" in chat_resp
+
+
+def test_handler_streaming_and_embeddings(tmp_path):
+    server = BonsaiServer(target_path=str(tmp_path))
+    server.device = "cpu"
+    server.model_identifier = "test-bonsai"
+    server.generate_stream = MagicMock(return_value=iter(["Hello", " ", "world", "!"]))
+    server.get_embeddings = MagicMock(return_value={
+        "object": "list",
+        "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}],
+        "model": "test-bonsai",
+        "usage": {"prompt_tokens": 3, "total_tokens": 3}
+    })
+
+    handler_cls = create_handler_class(server)
+
+    # 1. Test OPTIONS Preflight
+    req = MagicMock()
+    req.makefile.return_value = BytesIO(b"")
+    handler = handler_cls(req, ("127.0.0.1", 12345), MagicMock())
+    handler.wfile = BytesIO()
+    handler.send_response = MagicMock()
+    handler.send_header = MagicMock()
+    handler.end_headers = MagicMock()
+
+    handler.do_OPTIONS()
+    handler.send_response.assert_called_with(204)
+    handler.send_header.assert_any_call("Access-Control-Allow-Origin", "*")
+
+    # 2. Test POST /v1/chat/completions with stream=True
+    handler.path = "/v1/chat/completions"
+    handler.wfile = BytesIO()
+    payload = json.dumps({
+        "model": "bonsai-micro-ai",
+        "messages": [{"role": "user", "content": "Stream response"}],
+        "stream": True
+    }).encode("utf-8")
+    handler.headers = {"Content-Length": str(len(payload))}
+    handler.rfile = BytesIO(payload)
+
+    handler.do_POST()
+    raw_output = handler.wfile.getvalue().decode("utf-8")
+    assert "data: " in raw_output
+    assert "data: [DONE]" in raw_output
+    assert "chat.completion.chunk" in raw_output
+
+    # 3. Test POST /v1/embeddings
+    handler.path = "/v1/embeddings"
+    handler.wfile = BytesIO()
+    emb_payload = json.dumps({"input": "Bonsai micro-model vector"}).encode("utf-8")
+    handler.headers = {"Content-Length": str(len(emb_payload))}
+    handler.rfile = BytesIO(emb_payload)
+
+    handler.do_POST()
+    emb_resp = json.loads(handler.wfile.getvalue().decode("utf-8"))
+    assert emb_resp["object"] == "list"
+    assert emb_resp["data"][0]["embedding"] == [0.1, 0.2, 0.3]
+
+    # 4. Test Payload Too Large (413)
+    handler.path = "/v1/chat/completions"
+    handler.wfile = BytesIO()
+    handler.headers = {"Content-Length": str(20 * 1024 * 1024)}  # 20 MB
+    handler.rfile = BytesIO(b"")
+
+    handler.do_POST()
+    handler.send_response.assert_called_with(413)
+

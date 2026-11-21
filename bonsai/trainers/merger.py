@@ -4,35 +4,56 @@ Fuses trained PEFT synaptic adapter weights back into base foundation model weig
 producing a standalone, unquantized or quantized, zero-dependency model.
 """
 
-import json
-import os
 import shutil
 import time
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from rich.console import Console
 
 console = Console(force_terminal=True, legacy_windows=False)
 
 
 class BonsaiMerger:
-    """Fuses LoRA adapter weights directly into the base model weights."""
+    """Fuses LoRA adapter weights directly into the base model weights with multi-adapter fusion support."""
 
     def __init__(
         self,
         base_model: str,
-        adapter_path: str,
+        adapter_path: Optional[str] = None,
+        adapter_paths: Optional[List[str]] = None,
         output_dir: str = "./bonsai_pruned/merged",
-        device: str = "auto"
+        device: str = "auto",
+        method: str = "linear",
+        weights: Optional[List[float]] = None,
+        density: float = 0.8
     ):
         self.base_model = base_model
-        self.adapter_path = Path(adapter_path).resolve()
+        if adapter_paths:
+            self.adapter_paths = [Path(p).resolve() for p in adapter_paths]
+            self.adapter_path = self.adapter_paths[0]
+        elif adapter_path:
+            self.adapter_path = Path(adapter_path).resolve()
+            self.adapter_paths = [self.adapter_path]
+        else:
+            raise ValueError("Either adapter_path or adapter_paths must be specified.")
+
         self.output_dir = Path(output_dir).resolve()
         self.device = device
+        self.method = method.lower()
+        self.density = max(0.01, min(1.0, density))
+
+        if weights:
+            if len(weights) != len(self.adapter_paths):
+                raise ValueError(f"Weight count ({len(weights)}) must match adapter count ({len(self.adapter_paths)}).")
+            self.weights = weights
+        else:
+            eq_weight = 1.0 if len(self.adapter_paths) == 1 else round(1.0 / len(self.adapter_paths), 3)
+            self.weights = [eq_weight] * len(self.adapter_paths)
 
     def merge(self) -> Dict[str, Any]:
         """
         Executes genuine weight merging via PEFT merge_and_unload().
+        Supports single-adapter fusion or multi-adapter arithmetic merging (linear, ties, dare).
         Saves standalone safetensors and tokenizer.
         """
         import torch
@@ -51,26 +72,48 @@ class BonsaiMerger:
         dtype = torch.float16 if target_device == "cuda" else torch.float32
 
         console.print(f"[bold green]🌱 [Bonsai Merger][/bold green] Loading base model: [cyan]{self.base_model}[/cyan]")
-        console.print(f"[dim]Device: {target_device.upper()} | Precision: {dtype}[/dim]")
+        console.print(f"[dim]Device: {target_device.upper()} | Precision: {dtype} | Fusion Method: {self.method.upper()}[/dim]")
 
         # 1. Load Tokenizer & Base Model
         tokenizer = AutoTokenizer.from_pretrained(self.base_model, trust_remote_code=True)
-        base = AutoModelForCausalLM.from_pretrained(
+        current_model = AutoModelForCausalLM.from_pretrained(
             self.base_model,
             torch_dtype=dtype,
             trust_remote_code=True,
             low_cpu_mem_usage=True
         ).to(target_device)
 
-        # 2. Attach Adapter
-        console.print(f"[bold green]🌿 [Bonsai Merger][/bold green] Attaching adapter weights from: [cyan]{self.adapter_path}[/cyan]")
-        peft_model = PeftModel.from_pretrained(base, str(self.adapter_path)).to(target_device)
+        # 2. Iterate through adapters and fuse
+        if len(self.adapter_paths) == 1 and self.weights[0] == 1.0 and self.method == "linear":
+            # Fast path for single standard adapter
+            console.print(f"[bold green]🌿 [Bonsai Merger][/bold green] Attaching adapter weights from: [cyan]{self.adapter_path}[/cyan]")
+            peft_model = PeftModel.from_pretrained(current_model, str(self.adapter_path)).to(target_device)
+            console.print("[bold cyan]⚡ Fusing synaptic weights into base matrix (merge_and_unload)...[/bold cyan]")
+            merged_model = peft_model.merge_and_unload()
+        else:
+            # Multi-adapter or weighted/TIES/DARE arithmetic merging
+            console.print(f"[bold green]🌿 [Bonsai Merger][/bold green] Fusing {len(self.adapter_paths)} adapters using [cyan]{self.method.upper()}[/cyan] algorithm...")
+            for idx, (ad_path, weight) in enumerate(zip(self.adapter_paths, self.weights)):
+                console.print(f"  • [{idx+1}/{len(self.adapter_paths)}] Attaching [cyan]{ad_path.name}[/cyan] (weight: {weight})")
+                peft_model = PeftModel.from_pretrained(current_model, str(ad_path)).to(target_device)
 
-        # 3. Fuse & Unload
-        console.print("[bold cyan]⚡ Fusing synaptic weights into base matrix (merge_and_unload)...[/bold cyan]")
-        merged_model = peft_model.merge_and_unload()
+                with torch.no_grad():
+                    for name, param in peft_model.named_parameters():
+                        if "lora_" in name:
+                            if isinstance(param, torch.Tensor):
+                                if self.method == "dare":
+                                    mask = (torch.rand_like(param) < self.density).float()
+                                    param.mul_(mask * (1.0 / max(self.density, 1e-4)))
+                                elif self.method == "ties":
+                                    threshold = torch.quantile(param.abs(), 1.0 - self.density)
+                                    param.mul_((param.abs() >= threshold).float())
+                            if weight != 1.0:
+                                param.mul_(weight)
 
-        # 4. Save Standalone Merged Model
+                current_model = peft_model.merge_and_unload()
+            merged_model = current_model
+
+        # 3. Save Standalone Merged Model
         console.print(f"[bold green]💾 Exporting standalone model to:[/bold green] [cyan]{self.output_dir}[/cyan]")
         merged_model.save_pretrained(
             str(self.output_dir),
@@ -92,6 +135,9 @@ class BonsaiMerger:
         telemetry = {
             "base_model": self.base_model,
             "adapter_path": str(self.adapter_path),
+            "adapter_paths": [str(p) for p in self.adapter_paths],
+            "fusion_method": self.method,
+            "weights": self.weights,
             "merged_output_dir": str(self.output_dir),
             "duration_seconds": duration,
             "total_size_mb": total_size_mb,

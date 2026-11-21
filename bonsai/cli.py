@@ -2,7 +2,6 @@
 Bonsai CLI - The art of cultivating massive foundation models into pocket-sized intelligences on consumer silicon.
 """
 
-import os
 import sys
 
 # Ensure UTF-8 output on Windows
@@ -23,7 +22,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
 
-from bonsai.core.constants import BONSAI_VERSION, get_resolved_model_path, MANIFEST_FILENAME
+from bonsai.core.constants import BONSAI_VERSION, get_resolved_model_path
 from bonsai.core.probe import probe_hardware
 from bonsai.core.ingest import ingest_source
 from bonsai.core.teacher import TeacherEngine
@@ -54,7 +53,7 @@ BANNER = r"""[bold green]
 @app.command("version")
 def cmd_version():
     """Displays the current Bonsai version and release status."""
-    console.print(f"[bold green]🌱 Bonsai[/bold green] version [bold cyan]{BONSAI_VERSION}[/bold cyan] (Major v1.0.0)")
+    console.print(f"[bold green]🌱 Bonsai[/bold green] version [bold cyan]{BONSAI_VERSION}[/bold cyan] (Major v2.0.0)")
 
 @app.command("probe")
 def cmd_probe():
@@ -198,7 +197,8 @@ def cmd_prune(
                 "base_tokens_sec": scorecard.base_tokens_sec,
                 "bonsai_tokens_sec": scorecard.bonsai_tokens_sec,
                 "peak_vram_mb": scorecard.peak_vram_mb
-            }
+            },
+            curation_stats=stats.get("curation_stats")
         )
         manifest_file = manifest.save(out_path)
         console.print(f"[bold green]📋 State Manifest saved:[/bold green] [cyan]{manifest_file}[/cyan]\n")
@@ -243,6 +243,10 @@ def cmd_exam(
 def cmd_merge(
     target: str = typer.Argument("./bonsai_pruned", help="Path to output directory or bonsai_manifest.json"),
     output_dir: Optional[str] = typer.Option(None, "--output-dir", "-o", help="Target directory for merged weights (defaults to <target>/merged)"),
+    adapters: Optional[str] = typer.Option(None, "--adapters", help="Comma-separated paths to multiple adapters for arithmetic fusion"),
+    method: str = typer.Option("linear", "--method", "-m", help="Fusion algorithm: linear, ties, or dare"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="Comma-separated weights corresponding to adapters (e.g. 0.6,0.4)"),
+    density: float = typer.Option(0.8, "--density", help="Retention density for TIES/DARE pruning (default 0.8)"),
     device: str = typer.Option("auto", "--device", "-d", help="Device for merging: auto, cpu, or cuda")
 ):
     """Fuses LoRA synaptic adapter weights into base model weights for standalone zero-overhead serving or GGUF conversion."""
@@ -251,24 +255,102 @@ def cmd_merge(
     try:
         manifest = load_manifest(target)
         base_model = manifest.base_model
-        adapter_path = manifest.adapter_dir
         dest_dir = output_dir or str(Path(manifest.output_dir) / "merged")
 
-        merger = BonsaiMerger(
-            base_model=base_model,
-            adapter_path=adapter_path,
-            output_dir=dest_dir,
-            device=device
-        )
-        telemetry = merger.merge()
+        if adapters:
+            ad_list = [a.strip() for a in adapters.split(",") if a.strip()]
+            wt_list = [float(w.strip()) for w in weights.split(",") if w.strip()] if weights else None
+            merger = BonsaiMerger(
+                base_model=base_model,
+                adapter_paths=ad_list,
+                weights=wt_list,
+                method=method,
+                density=density,
+                output_dir=dest_dir,
+                device=device
+            )
+        else:
+            adapter_path = manifest.adapter_dir
+            merger = BonsaiMerger(
+                base_model=base_model,
+                adapter_path=adapter_path,
+                output_dir=dest_dir,
+                device=device
+            )
+
+        _telemetry = merger.merge()
 
         # Update manifest with merged path
         manifest.merged_model_dir = dest_dir
+        if adapters:
+            manifest.merged_adapters = [
+                {"paths": [str(p) for p in merger.adapter_paths], "method": method, "weights": merger.weights}
+            ]
         manifest.save()
         console.print(f"[bold green]📋 State manifest updated with merged model:[/bold green] [cyan]{dest_dir}[/cyan]\n")
 
     except Exception as e:
         console.print(f"\n[bold red]❌ Bonsai Merge Error:[/bold red] {e}\n")
+        raise typer.Exit(code=1)
+
+@app.command("export")
+def cmd_export(
+    target: str = typer.Argument("./bonsai_pruned", help="Path to output directory or bonsai_manifest.json"),
+    format: str = typer.Option("gguf", "--format", "-f", help="Export format: gguf or ollama"),
+    quantization: str = typer.Option("q8_0", "--quantization", "-q", help="Quantization type for GGUF: q8_0, q4_0, f16"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Custom output file or directory")
+):
+    """Exports a cultivated or merged model to standalone GGUF or Ollama format."""
+    console.print(BANNER)
+    from bonsai.exporters.gguf import export_gguf
+    from bonsai.exporters.ollama import export_ollama_modelfile
+    try:
+        manifest = load_manifest(target)
+        source_dir = manifest.merged_model_dir if (manifest.merged_model_dir and Path(manifest.merged_model_dir).exists()) else manifest.output_dir
+
+        if format.lower() == "gguf":
+            dest = output or str(Path(manifest.output_dir) / f"bonsai-{quantization}.gguf")
+            _telemetry = export_gguf(model_dir=source_dir, output_path=dest, quantization=quantization)
+            if manifest.quantized_models is None:
+                manifest.quantized_models = {}
+            manifest.quantized_models[quantization] = str(dest)
+            manifest.save()
+
+            # Companion Modelfile for Ollama
+            modelfile_gguf = Path(manifest.output_dir) / f"Modelfile.{quantization}"
+            modelfile_gguf.write_text(f"FROM {dest}\nPARAMETER temperature 0.1\nPARAMETER stop \"<|im_end|>\"\n", encoding="utf-8")
+            console.print(f"  ✓ Companion Ollama Modelfile: [cyan]{modelfile_gguf}[/cyan]\n")
+        else:
+            dest = output or str(Path(manifest.output_dir) / "Modelfile")
+            export_ollama_modelfile(manifest.base_model, manifest.adapter_dir, dest)
+            console.print(f"  ✓ Ollama Modelfile generated: [cyan]{dest}[/cyan]\n")
+
+    except Exception as e:
+        console.print(f"\n[bold red]❌ Bonsai Export Error:[/bold red] {e}\n")
+        raise typer.Exit(code=1)
+
+@app.command("benchmark")
+def cmd_benchmark(
+    target: str = typer.Argument("./bonsai_pruned", help="Path to output directory or bonsai_manifest.json"),
+    iterations: int = typer.Option(2, "--iterations", "-i", help="Iterations per test prompt"),
+    device: str = typer.Option("auto", "--device", "-d", help="Execution device: auto, cuda, or cpu")
+):
+    """Runs empirical throughput, TTFT, and latency distribution benchmarks."""
+    console.print(BANNER)
+    from bonsai.evaluators.benchmark import BonsaiBenchmark, render_benchmark_table
+    try:
+        manifest = load_manifest(target)
+        adapter = manifest.adapter_dir if Path(manifest.adapter_dir).exists() else None
+        bench = BonsaiBenchmark(base_model_name=manifest.base_model, adapter_path=adapter, device=device)
+        report = bench.run(iterations_per_prompt=iterations)
+        render_benchmark_table(report)
+
+        manifest.benchmark_telemetry = report.to_dict()
+        manifest.save()
+        console.print("[bold green]📋 State manifest updated with benchmark telemetry.[/bold green]\n")
+
+    except Exception as e:
+        console.print(f"\n[bold red]❌ Bonsai Benchmark Error:[/bold red] {e}\n")
         raise typer.Exit(code=1)
 
 @app.command("serve")

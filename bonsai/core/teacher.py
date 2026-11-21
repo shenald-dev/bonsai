@@ -357,6 +357,58 @@ class TeacherEngine:
                 ))
             return results
 
+        # Domain D: Chain-of-Thought (CoT) / Analytical Reasoning & Step-by-Step Thinking
+        if any(w in text_lower for w in ["reason", "think", "cot", "step by step", "analysis", "diagnos", "root cause"]):
+            scenarios = [
+                (
+                    "Service 'checkout-worker' crashed with OutOfMemoryError after processing a 50MB customer payload. Traffic spiked by 300%.",
+                    "<think>\n1. Symptom Analysis: 'checkout-worker' crashed with OutOfMemoryError during 50MB payload processing.\n2. Workload Context: Concurrently, traffic experienced a 300% spike, compounding per-worker memory pressure.\n3. Root Cause: In-memory buffering of entire payload without streaming or chunking, combined with insufficient heap headroom under high concurrency.\n4. Remediation Plan: Enforce max payload limit of 10MB, implement streaming multipart parser, and configure horizontal pod autoscaler.\n</think>\n" + json.dumps({
+                        "issue": "OutOfMemoryError during payload spike",
+                        "root_cause": "Unbounded in-memory payload buffering under 300% traffic spike",
+                        "severity": "CRITICAL",
+                        "immediate_fix": "Throttle max payload size to 10MB",
+                        "permanent_fix": "Migrate to streaming parser and adjust HPA memory thresholds"
+                    }, indent=2)
+                ),
+                (
+                    "A customer reports: 'My billing cycle charged me twice on November 1st for the enterprise plan ($499).' Transaction logs confirm two auth charges with identical timestamps.",
+                    "<think>\n1. Incident Validation: Verify customer statement against transaction logs. Logs show two simultaneous auth charges for $499.\n2. Architectural Trace: Identical timestamps indicate an idempotent webhook retry issue or double-click form submission without client idempotency key.\n3. Financial Impact: Duplicate charge of $499.00 requiring immediate credit.\n4. Action: Void the secondary duplicate transaction, notify customer, and add idempotency-key header constraint to billing gateway.\n</think>\n" + json.dumps({
+                        "issue": "Duplicate billing charge",
+                        "root_cause": "Race condition / missing idempotency key on checkout submission",
+                        "severity": "HIGH",
+                        "action_taken": "Void transaction #2 and issue customer confirmation",
+                        "engineering_fix": "Enforce unique Idempotency-Key on /v1/charges"
+                    }, indent=2)
+                ),
+                (
+                    "Database query latency on 'orders' table degraded from 15ms to 3200ms following a schema migration that added a 'metadata' JSONB column.",
+                    "<think>\n1. Observation: P99 latency jumped 200x after adding 'metadata' JSONB column.\n2. Root Cause: Existing sequential table scans now read wide JSONB rows from disk, saturating buffer cache. No GIN index was created for queries filtering inside 'metadata'.\n3. Solution: Add GIN index on 'metadata' and re-index 'orders' table concurrently.\n</think>\n" + json.dumps({
+                        "issue": "Severe query latency degradation",
+                        "root_cause": "Sequential scans over unindexed JSONB column saturating buffer pool",
+                        "severity": "HIGH",
+                        "remediation_sql": "CREATE INDEX CONCURRENTLY idx_orders_metadata ON orders USING GIN (metadata);",
+                        "expected_speedup": "200x"
+                    }, indent=2)
+                ),
+                (
+                    "CI/CD deployment pipeline fails intermittently during integration test suite with 'Connection refused: port 5432'.",
+                    "<think>\n1. Diagnostic: Intermittent failure on port 5432 indicates test container attempting to connect before PostgreSQL has completed initialization.\n2. Root Cause: Missing docker-compose healthcheck or readiness probe wait loop before running pytest.\n3. Fix: Add pg_isready healthcheck to PostgreSQL service and 'condition: service_healthy' in docker-compose.\n</think>\n" + json.dumps({
+                        "issue": "Intermittent CI connection failure",
+                        "root_cause": "Test execution starts before database readiness check completes",
+                        "severity": "MEDIUM",
+                        "fix": "Add pg_isready healthcheck to service container definition"
+                    }, indent=2)
+                )
+            ]
+            for input_doc, output_text in scenarios:
+                results.append(CultivatedPair(
+                    instruction="Analyze the system incident step-by-step using a <think> reasoning scratchpad, then emit a structured JSON diagnosis. Output the <think> reasoning followed by valid JSON.",
+                    input_text=input_doc,
+                    output_text=output_text,
+                    metadata={"domain": "reasoning_cot", "origin": "goal_synthesis"}
+                ))
+            return results
+
         # General Goal Synthesizer fallback: parse goal into structured tasks
         clean_goal = goal_text.strip()
         variations = [

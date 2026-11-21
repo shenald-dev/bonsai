@@ -4,8 +4,7 @@ Tests for Bonsai Universal Ingestion Engine.
 
 import json
 import pytest
-from pathlib import Path
-from bonsai.core.ingest import ingest_source, DocumentBlock
+from bonsai.core.ingest import ingest_source
 
 def test_ingest_prompt_goal():
     blocks = ingest_source("Extract clean JSON from email receipts")

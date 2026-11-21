@@ -5,6 +5,33 @@ All notable changes to the "Bonsai" project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-11-21
+
+### Added
+- **Real-Time Token Streaming & Enhanced API Architecture:**
+  - Added Server-Sent Events (SSE) streaming engine in `BonsaiServer` for token-by-token generation via `/v1/chat/completions` with `stream: true`.
+  - Added OpenAI-compatible `/v1/embeddings` vector representation endpoint with L2-normalized embeddings.
+  - Implemented comprehensive CORS support (origin, methods, headers, and OPTIONS preflight).
+  - Hardened server security with 16MB maximum request payload enforcement.
+  - Upgraded Web UI with live typewriter streaming, real-time throughput metrics, and Time-To-First-Token (TTFT) tracking.
+- **Multi-Adapter Weight Fusion & Arithmetic Merging (`bonsai merge`):**
+  - Upgraded `BonsaiMerger` to support multi-adapter arithmetic fusion across multiple specialized task adapters.
+  - Implemented TIES (Trimming, Electing Sign, Disjoint Merge) and DARE (Drop And REscale) fusion algorithms to resolve parameter interference.
+  - Added configurable weighting (`--weights`), pruning density (`--density`), and algorithms (`--method linear|ties|dare`) to the CLI.
+- **Automated GGUF Quantization Engine (`bonsai export`):**
+  - Added pure-Python GGUF v3 binary serialization engine (`bonsai/exporters/gguf.py`) supporting F16, Q8_0, and Q4_0 block quantization.
+  - Generates standalone `.gguf` binaries ready for direct execution in `llama.cpp`, Ollama, and LM Studio with zero C++ compilation dependencies.
+  - Automatically emits companion Ollama Modelfiles referencing the quantized GGUF weights.
+- **Reasoning Chain Cultivation (CoT) & Data Quality Curator:**
+  - Introduced `DataCurator` (`bonsai/core/curator.py`) with Shannon entropy scoring, schema compliance validation, length bounds, and MinHash near-duplicate deduplication.
+  - Added Chain-of-Thought (CoT) reasoning synthesis in `TeacherEngine` emitting DeepSeek-style `<think>...</think>` scratchpads for multi-step analytical and diagnostic tasks.
+- **Empirical Profiling & Benchmark Engine (`bonsai benchmark`):**
+  - Added standalone `BonsaiBenchmark` and `bonsai benchmark` CLI command.
+  - Measures TTFT, throughput (tok/s), latency distributions (p50, p90, p95, p99), and peak memory usage across standardized workloads.
+  - Emits formatted Rich comparison tables and records telemetry in `bonsai_manifest.json`.
+- **Comprehensive Verification Suite:**
+  - Expanded automated test coverage from 28 to 42 passing tests (+50% test suite growth) covering streaming SSE, embeddings, CORS, GGUF conversion, multi-adapter TIES/DARE merging, Shannon entropy curation, and performance benchmarking.
+
 ## [1.0.0] - 2026-11-01
 
 ### Added

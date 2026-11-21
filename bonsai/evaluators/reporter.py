@@ -15,11 +15,8 @@ if sys.platform == "win32":
         pass
 
 from pathlib import Path
-from typing import Optional
 from rich.console import Console
 from rich.table import Table
-from rich.panel import Panel
-from rich.text import Text
 from bonsai.evaluators.exam import ExamScorecard
 
 console = Console(force_terminal=True, legacy_windows=False)

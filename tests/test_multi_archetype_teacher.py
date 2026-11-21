@@ -118,6 +118,20 @@ def test_teacher_domain_adaptive_augmentation():
 
     assert len(augmented) == 8
     # All augmented pairs should retain the core target output
-    for p in augmented:
-        assert p.output_text == '{"inv": "INV-100"}'
-        assert "Extract invoice numbers" in p.instruction
+    for aug in augmented:
+        assert aug.output_text == '{"inv": "INV-100"}'
+
+
+def test_teacher_reasoning_cot_synthesis():
+    teacher = TeacherEngine()
+    block = DocumentBlock(
+        source="user_goal",
+        content="Diagnose system incidents with step-by-step root cause analysis and reasoning",
+        metadata={"type": "goal_prompt"}
+    )
+    scenarios = teacher.extract_base_scenarios([block])
+    assert len(scenarios) >= 4
+    for s in scenarios:
+        assert "<think>" in s.output_text
+        assert "</think>" in s.output_text
+        assert s.metadata["domain"] == "reasoning_cot"

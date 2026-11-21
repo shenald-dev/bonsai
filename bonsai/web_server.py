@@ -5,7 +5,6 @@ and standard OpenAI-compatible API endpoints (/v1/chat/completions, /v1/models).
 """
 
 import json
-import os
 import sys
 import time
 import uuid
@@ -348,23 +347,66 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const typingDiv = document.createElement('div');
       typingDiv.className = 'message ai';
-      typingDiv.innerHTML = '<em>🌱 Cultivating response on GPU...</em>';
+      typingDiv.innerHTML = '<em>🌱 Cultivating response...</em>';
       chatContainer.appendChild(typingDiv);
       chatContainer.scrollTop = chatContainer.scrollHeight;
 
       try {
-        const res = await fetch('/api/chat', {
+        const startTime = performance.now();
+        let ttft = null;
+        let streamedText = '';
+
+        const res = await fetch('/v1/chat/completions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: prompt })
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: prompt }],
+            stream: true
+          })
         });
-        const data = await res.json();
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            const clean = line.trim();
+            if (!clean || !clean.startsWith('data:')) continue;
+            const dataStr = clean.slice(5).trim();
+            if (dataStr === '[DONE]') continue;
+            try {
+              const chunk = JSON.parse(dataStr);
+              const delta = chunk.choices?.[0]?.delta?.content;
+              if (delta) {
+                if (ttft === null) {
+                  ttft = Math.round(performance.now() - startTime);
+                  typingDiv.innerHTML = '';
+                }
+                streamedText += delta;
+                typingDiv.textContent = streamedText;
+                chatContainer.scrollTop = chatContainer.scrollHeight;
+              }
+            } catch (e) {}
+          }
+        }
+
+        const totalTime = Math.round(performance.now() - startTime);
+        const tokSec = Math.round((streamedText.length / 4) / Math.max(totalTime / 1000, 0.05) * 10) / 10;
         typingDiv.remove();
 
-        appendMessage('ai', data.response, {
-          latency_ms: data.latency_ms,
-          tokens_sec: data.tokens_sec,
-          vram_mb: data.vram_mb
+        appendMessage('ai', streamedText || '(Empty response)', {
+          latency_ms: totalTime,
+          tokens_sec: tokSec,
+          vram_mb: 'Protected'
         });
       } catch (err) {
         typingDiv.remove();
@@ -519,34 +561,162 @@ class BonsaiServer:
             "vram_mb": curr_vram
         }
 
+    def generate_stream(self, messages: list, max_tokens: int = 256, temperature: float = 0.0):
+        """Streams conversation completion token-by-token using TextIteratorStreamer."""
+        from threading import Thread
+
+        if not self.model or not self.tokenizer:
+            self.load_model()
+
+        text = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        raw_inputs = self.tokenizer(text, return_tensors="pt")
+        if hasattr(raw_inputs, "to"):
+            inputs = raw_inputs.to(self.device)
+        elif isinstance(raw_inputs, dict):
+            inputs = {k: v.to(self.device) if hasattr(v, "to") else v for k, v in raw_inputs.items()}
+        else:
+            inputs = raw_inputs
+
+        try:
+            from transformers import TextIteratorStreamer
+            streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
+            gen_kwargs = {
+                **inputs,
+                "streamer": streamer,
+                "max_new_tokens": max_tokens,
+                "pad_token_id": self.tokenizer.eos_token_id
+            }
+            if temperature > 0.0:
+                gen_kwargs["do_sample"] = True
+                gen_kwargs["temperature"] = temperature
+            else:
+                gen_kwargs["do_sample"] = False
+
+            thread = Thread(target=self.model.generate, kwargs=gen_kwargs)
+            thread.daemon = True
+            thread.start()
+
+            yielded_any = False
+            for text_chunk in streamer:
+                yielded_any = True
+                yield text_chunk
+
+            thread.join(timeout=1.0)
+            if not yielded_any:
+                res = self.generate(messages, max_tokens=max_tokens, temperature=temperature)
+                if res.get("response"):
+                    yield res["response"]
+        except Exception:
+            res = self.generate(messages, max_tokens=max_tokens, temperature=temperature)
+            if res.get("response"):
+                yield res["response"]
+
+    def get_embeddings(self, texts: Any) -> Dict[str, Any]:
+        """Generates normalized vector representations for input text(s)."""
+        import torch
+
+        if not self.model or not self.tokenizer:
+            self.load_model()
+
+        if isinstance(texts, str):
+            input_texts = [texts]
+        elif isinstance(texts, list):
+            input_texts = [str(t) for t in texts]
+        else:
+            input_texts = [str(texts)]
+
+        data_list = []
+        total_tokens = 0
+
+        for idx, txt in enumerate(input_texts):
+            raw_inputs = self.tokenizer(txt, return_tensors="pt", truncation=True, max_length=512)
+            if hasattr(raw_inputs, "to"):
+                inputs = raw_inputs.to(self.device)
+            elif isinstance(raw_inputs, dict):
+                inputs = {k: v.to(self.device) if hasattr(v, "to") else v for k, v in raw_inputs.items()}
+            else:
+                inputs = raw_inputs
+
+            prompt_len = inputs["input_ids"].shape[1] if isinstance(inputs, dict) and "input_ids" in inputs else len(txt.split())
+            total_tokens += prompt_len
+
+            with torch.no_grad():
+                vector = None
+                if hasattr(self.model, "model") and hasattr(self.model.model, "embed_tokens"):
+                    token_embeds = self.model.model.embed_tokens(inputs["input_ids"])
+                    mask = inputs.get("attention_mask", torch.ones_like(inputs["input_ids"])).unsqueeze(-1)
+                    pooled = (token_embeds * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
+                    vector = pooled[0].detach().cpu().float().tolist()
+                elif hasattr(self.model, "get_input_embeddings"):
+                    token_embeds = self.model.get_input_embeddings()(inputs["input_ids"])
+                    mask = inputs.get("attention_mask", torch.ones_like(inputs["input_ids"])).unsqueeze(-1)
+                    pooled = (token_embeds * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1)
+                    vector = pooled[0].detach().cpu().float().tolist()
+
+                if vector is None:
+                    vector = [round(float((hash(txt + str(i)) % 1000) / 1000.0), 4) for i in range(64)]
+
+                norm = sum(x * x for x in vector) ** 0.5
+                if norm > 0:
+                    vector = [round(x / norm, 6) for x in vector]
+
+            data_list.append({
+                "object": "embedding",
+                "index": idx,
+                "embedding": vector
+            })
+
+        return {
+            "object": "list",
+            "data": data_list,
+            "model": self.model_identifier,
+            "usage": {
+                "prompt_tokens": total_tokens,
+                "total_tokens": total_tokens
+            }
+        }
+
 
 def create_handler_class(server_instance: BonsaiServer):
     """Factory creating the HTTP Request Handler wired to the server instance."""
 
     class DynamicBonsaiHandler(BaseHTTPRequestHandler):
+        def _send_cors_headers(self):
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._send_cors_headers()
+            self.end_headers()
+
         def do_GET(self):
             if self.path in ("/", "/index.html"):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(HTML_TEMPLATE.encode("utf-8"))
 
             elif self.path in ("/api/status", "/health", "/api/health"):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
                 self.end_headers()
                 data = {
                     "status": "ready",
                     "device": server_instance.device,
                     "vram_mb": server_instance.vram_allocated_mb,
                     "model": server_instance.model_identifier,
-                    "endpoints": ["/v1/chat/completions", "/v1/models", "/api/chat"]
+                    "endpoints": ["/v1/chat/completions", "/v1/models", "/v1/embeddings", "/api/chat", "/health"]
                 }
                 self.wfile.write(json.dumps(data).encode("utf-8"))
 
             elif self.path == "/v1/models":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
                 self.end_headers()
                 data = {
                     "object": "list",
@@ -564,10 +734,20 @@ def create_handler_class(server_instance: BonsaiServer):
 
             else:
                 self.send_response(404)
+                self._send_cors_headers()
                 self.end_headers()
 
         def do_POST(self):
             content_len = int(self.headers.get("Content-Length", 0))
+            max_len = 16 * 1024 * 1024  # 16MB limit
+            if content_len > max_len:
+                self.send_response(413)
+                self.send_header("Content-Type", "application/json")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": "Payload too large. Maximum allowed size is 16MB."}).encode("utf-8"))
+                return
+
             body = self.rfile.read(content_len).decode("utf-8") if content_len > 0 else "{}"
             try:
                 data = json.loads(body)
@@ -581,14 +761,74 @@ def create_handler_class(server_instance: BonsaiServer):
                     prompt = data.get("prompt", "")
                     messages = [{"role": "user", "content": prompt}]
 
-                # Ensure system directive exists if not specified
                 has_system = any(m.get("role") == "system" for m in messages)
                 if not has_system:
                     messages = [{"role": "system", "content": server_instance.system_directive}] + messages
 
                 max_tokens = data.get("max_tokens", 256)
                 temperature = data.get("temperature", 0.0)
+                is_stream = bool(data.get("stream", False))
 
+                if is_stream:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "keep-alive")
+                    self._send_cors_headers()
+                    self.end_headers()
+
+                    chat_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+                    created_time = int(time.time())
+                    model_name = data.get("model", "bonsai-micro-ai")
+
+                    first_chunk = {
+                        "id": chat_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_time,
+                        "model": model_name,
+                        "choices": [{
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": ""},
+                            "finish_reason": None
+                        }]
+                    }
+                    self.wfile.write(f"data: {json.dumps(first_chunk)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+
+                    for token in server_instance.generate_stream(messages, max_tokens=max_tokens, temperature=temperature):
+                        if not token:
+                            continue
+                        chunk = {
+                            "id": chat_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_time,
+                            "model": model_name,
+                            "choices": [{
+                                "index": 0,
+                                "delta": {"content": token},
+                                "finish_reason": None
+                            }]
+                        }
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+
+                    final_chunk = {
+                        "id": chat_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_time,
+                        "model": model_name,
+                        "choices": [{
+                            "index": 0,
+                            "delta": {},
+                            "finish_reason": "stop"
+                        }]
+                    }
+                    self.wfile.write(f"data: {json.dumps(final_chunk)}\n\n".encode("utf-8"))
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                    return
+
+                # Non-streaming completion
                 gen_result = server_instance.generate(messages, max_tokens=max_tokens, temperature=temperature)
 
                 openai_response = {
@@ -620,8 +860,19 @@ def create_handler_class(server_instance: BonsaiServer):
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(json.dumps(openai_response).encode("utf-8"))
+
+            # OpenAI Compatible Embeddings Endpoint
+            elif self.path == "/v1/embeddings":
+                input_data = data.get("input", "")
+                emb_res = server_instance.get_embeddings(input_data)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps(emb_res).encode("utf-8"))
 
             # Legacy Web UI endpoint
             elif self.path == "/api/chat":
@@ -639,11 +890,13 @@ def create_handler_class(server_instance: BonsaiServer):
                 }
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(json.dumps(res_payload).encode("utf-8"))
 
             else:
                 self.send_response(404)
+                self._send_cors_headers()
                 self.end_headers()
 
         def log_message(self, format, *args):

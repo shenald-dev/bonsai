@@ -4,7 +4,6 @@ Generates Ollama Modelfiles and zero-dependency local inference servers.
 """
 
 from pathlib import Path
-from typing import Dict, Any
 from bonsai.core.constants import DEFAULT_SYSTEM_DIRECTIVE
 
 def export_ollama_modelfile(

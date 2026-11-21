@@ -3,7 +3,6 @@ Bonsai Model Downloader.
 Pre-downloads base micro-models to the local models cache.
 """
 
-import os
 import sys
 
 if sys.platform == "win32":

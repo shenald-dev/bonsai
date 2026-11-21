@@ -2,7 +2,6 @@
 Tests for Bonsai Manifest State Serialization and Loading.
 """
 
-from pathlib import Path
 from bonsai.core.manifest import BonsaiManifest, load_manifest
 
 def test_manifest_roundtrip(tmp_path):

@@ -8,8 +8,7 @@ from dataclasses import dataclass
 import json
 import re
 import time
-from pathlib import Path
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Tuple
 from rich.console import Console
 
 console = Console(force_terminal=True, legacy_windows=False)

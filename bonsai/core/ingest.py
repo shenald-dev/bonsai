@@ -5,7 +5,7 @@ Converts raw files, logs, documents, and plain-English goals into structured con
 
 import json
 from pathlib import Path
-from typing import List, Dict, Any, Union
+from typing import List, Dict, Any
 
 class DocumentBlock:
     def __init__(self, source: str, content: str, metadata: Dict[str, Any] = None):
