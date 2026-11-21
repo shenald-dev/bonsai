@@ -6,6 +6,7 @@ and standard OpenAI-compatible API endpoints (/v1/chat/completions, /v1/models).
 
 import json
 import sys
+import threading
 import time
 import uuid
 import webbrowser
@@ -445,6 +446,7 @@ class BonsaiServer:
         self.vram_allocated_mb = 0.0
         self.system_directive = DEFAULT_SYSTEM_DIRECTIVE
         self.httpd: Optional[ThreadedHTTPServer] = None
+        self._lock = threading.Lock()
 
     def load_model(self):
         """Loads model weights onto device on demand."""
@@ -528,18 +530,19 @@ class BonsaiServer:
             inputs = raw_inputs
 
         start_time = time.perf_counter()
-        with torch.no_grad():
-            gen_kwargs = {
-                "max_new_tokens": max_tokens,
-                "pad_token_id": self.tokenizer.eos_token_id
-            }
-            if temperature > 0.0:
-                gen_kwargs["do_sample"] = True
-                gen_kwargs["temperature"] = temperature
-            else:
-                gen_kwargs["do_sample"] = False
+        with self._lock:
+            with torch.no_grad():
+                gen_kwargs = {
+                    "max_new_tokens": max_tokens,
+                    "pad_token_id": self.tokenizer.eos_token_id
+                }
+                if temperature > 0.0:
+                    gen_kwargs["do_sample"] = True
+                    gen_kwargs["temperature"] = temperature
+                else:
+                    gen_kwargs["do_sample"] = False
 
-            out = self.model.generate(**inputs, **gen_kwargs)
+                out = self.model.generate(**inputs, **gen_kwargs)
 
         elapsed = time.perf_counter() - start_time
         prompt_len = inputs["input_ids"].shape[1]
@@ -577,6 +580,13 @@ class BonsaiServer:
         else:
             inputs = raw_inputs
 
+        def _run_gen():
+            with self._lock:
+                try:
+                    self.model.generate(**gen_kwargs)
+                except Exception:
+                    pass
+
         try:
             from transformers import TextIteratorStreamer
             streamer = TextIteratorStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
@@ -592,7 +602,7 @@ class BonsaiServer:
             else:
                 gen_kwargs["do_sample"] = False
 
-            thread = Thread(target=self.model.generate, kwargs=gen_kwargs)
+            thread = Thread(target=_run_gen)
             thread.daemon = True
             thread.start()
 
@@ -750,15 +760,39 @@ def create_handler_class(server_instance: BonsaiServer):
 
             body = self.rfile.read(content_len).decode("utf-8") if content_len > 0 else "{}"
             try:
-                data = json.loads(body)
-            except Exception:
-                data = {}
+                data = json.loads(body) if body else {}
+            except Exception as e:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "error": {
+                        "message": f"Malformed JSON request: {str(e)}",
+                        "type": "invalid_request_error",
+                        "code": 400
+                    }
+                }).encode("utf-8"))
+                return
 
             # OpenAI Compatible Chat Completions Endpoint
             if self.path == "/v1/chat/completions":
                 messages = data.get("messages", [])
                 if not messages:
-                    prompt = data.get("prompt", "")
+                    prompt = data.get("prompt")
+                    if prompt is None:
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(json.dumps({
+                            "error": {
+                                "message": "Missing required field: 'messages' or 'prompt'",
+                                "type": "invalid_request_error",
+                                "code": 400
+                            }
+                        }).encode("utf-8"))
+                        return
                     messages = [{"role": "user", "content": prompt}]
 
                 has_system = any(m.get("role") == "system" for m in messages)

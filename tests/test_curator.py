@@ -69,3 +69,37 @@ def test_curation_filtering():
     assert stats["rejections"]["low_entropy"] == 1
     assert stats["rejections"]["invalid_json_schema"] == 1
     assert stats["rejections"]["near_duplicate"] == 1
+
+
+def test_cot_reasoning_and_bracket_curation():
+    curator = DataCurator(min_entropy=2.0, min_output_len=10)
+
+    # CoT pair with <think> followed by JSON
+    p_cot = CultivatedPair(
+        instruction="Analyze crash",
+        input_text="Crash dump",
+        output_text="<think>\n1. Identify crash root cause.\n2. Fix issue.\n</think>\n{\n  \"status\": \"fixed\",\n  \"code\": 200\n}"
+    )
+
+    # Valid English sentence ending with brackets
+    p_bracket = CultivatedPair(
+        instruction="How to index dict",
+        input_text="",
+        output_text="To get a value from dictionary data with key k, use data[k]"
+    )
+
+    # Broken CoT JSON
+    p_broken_cot = CultivatedPair(
+        instruction="Analyze error",
+        input_text="Error dump",
+        output_text="<think>\nSome thinking here\n</think>\n{\n  \"status\": broken_json"
+    )
+
+    pairs = [p_cot, p_bracket, p_broken_cot]
+    curated, stats = curator.curate(pairs)
+
+    assert p_cot in curated
+    assert p_bracket in curated
+    assert p_broken_cot not in curated
+    assert stats["rejections"]["invalid_json_schema"] == 1
+    assert len(curated) == 2

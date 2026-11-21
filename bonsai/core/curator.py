@@ -75,6 +75,7 @@ class DataCurator:
         }
 
         seen_outputs: List[str] = []
+        seen_ngrams: List[Set[str]] = []
 
         for p in pairs:
             out = p.output_text.strip()
@@ -92,25 +93,51 @@ class DataCurator:
                 rejection_reasons["low_entropy"] += 1
                 continue
 
-            # 3. Schema check (if metadata indicates json or output starts/ends with { or [)
-            if (out.startswith("{") or out.startswith("[")) or (out.endswith("}") or out.endswith("]")):
+            # 3. Schema check
+            # Only validate JSON schema when the output is explicitly intended as structured JSON:
+            # - Raw JSON payload starting with { or [
+            # - CoT reasoning ending with structured JSON diagnosis after </think>
+            # - Markdown code blocks fenced with ```json
+            json_target = None
+            if out.startswith("{") or out.startswith("["):
+                json_target = out
+            elif "</think>" in out:
+                after_think = out.split("</think>", 1)[1].strip()
+                if after_think.startswith("{") or after_think.startswith("["):
+                    json_target = after_think
+            elif "```json" in out and "```" in out.split("```json", 1)[1]:
+                fenced = out.split("```json", 1)[1].split("```", 1)[0].strip()
+                if fenced.startswith("{") or fenced.startswith("["):
+                    json_target = fenced
+
+            if json_target is not None:
                 try:
-                    json.loads(out)
+                    json.loads(json_target)
                 except Exception:
                     rejection_reasons["invalid_json_schema"] += 1
                     continue
 
-            # 4. Near-duplicate deduplication
+            # 4. Near-duplicate deduplication (with precomputed n-gram set caching)
+            curr_ngrams = self._get_ngrams(out)
             is_dupe = False
-            for prev in seen_outputs:
-                if self.jaccard_similarity(out, prev) >= self.similarity_threshold:
-                    is_dupe = True
-                    break
+            if curr_ngrams:
+                len_curr = len(curr_ngrams)
+                for prev_ngrams in seen_ngrams:
+                    len_prev = len(prev_ngrams)
+                    if len_prev < len_curr * self.similarity_threshold or len_curr < len_prev * self.similarity_threshold:
+                        continue
+                    intersection = len(curr_ngrams.intersection(prev_ngrams))
+                    union = len_curr + len_prev - intersection
+                    if union > 0 and (intersection / union) >= self.similarity_threshold:
+                        is_dupe = True
+                        break
+
             if is_dupe:
                 rejection_reasons["near_duplicate"] += 1
                 continue
 
             seen_outputs.append(out)
+            seen_ngrams.append(curr_ngrams)
             curated.append(p)
 
         stats = {

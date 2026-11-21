@@ -97,3 +97,61 @@ def test_multi_adapter_fusion(mock_peft_from_pretrained, mock_base_from_pretrain
     assert len(telemetry["adapter_paths"]) == 2
     assert mock_peft.merge_and_unload.call_count == 2
 
+
+@patch("transformers.AutoTokenizer.from_pretrained")
+@patch("transformers.AutoModelForCausalLM.from_pretrained")
+@patch("peft.PeftModel.from_pretrained")
+def test_multi_adapter_real_tensor_scaling(mock_peft_from_pretrained, mock_base_from_pretrained, mock_tok_from_pretrained, tmp_path):
+    import torch
+    import torch.nn as nn
+
+    mock_tok = MagicMock()
+    mock_tok_from_pretrained.return_value = mock_tok
+
+    mock_base = MagicMock()
+    mock_base_from_pretrained.return_value = mock_base
+
+    # Create real tensor parameters simulating distinct LoRA A and B for each adapter
+    p_a1 = nn.Parameter(torch.ones(2, 4))
+    p_b1 = nn.Parameter(torch.ones(4, 2))
+    p_a2 = nn.Parameter(torch.ones(2, 4))
+    p_b2 = nn.Parameter(torch.ones(4, 2))
+
+    mock_peft1 = MagicMock()
+    mock_peft1.named_parameters.return_value = [
+        ("base_model.model.layer.lora_A.weight", p_a1),
+        ("base_model.model.layer.lora_B.weight", p_b1),
+    ]
+    mock_peft2 = MagicMock()
+    mock_peft2.named_parameters.return_value = [
+        ("base_model.model.layer.lora_A.weight", p_a2),
+        ("base_model.model.layer.lora_B.weight", p_b2),
+    ]
+
+    mock_to1 = MagicMock()
+    mock_to1.to.return_value = mock_peft1
+    mock_to2 = MagicMock()
+    mock_to2.to.return_value = mock_peft2
+    mock_peft_from_pretrained.side_effect = [mock_to1, mock_to2]
+
+    ad1 = tmp_path / "ad1"
+    ad1.mkdir()
+    ad2 = tmp_path / "ad2"
+    ad2.mkdir()
+
+    merger = BonsaiMerger(
+        base_model="test-base",
+        adapter_paths=[str(ad1), str(ad2)],
+        weights=[0.5, 0.5],
+        output_dir=str(tmp_path / "out"),
+        device="cpu"
+    )
+    merger.merge()
+
+    # Verify that lora_B was scaled linearly by weight (0.5) and lora_A was left intact (1.0),
+    # preventing the catastrophic weight^2 (0.25) bug!
+    assert torch.allclose(p_b1.data, torch.full_like(p_b1.data, 0.5))
+    assert torch.allclose(p_a1.data, torch.full_like(p_a1.data, 1.0))
+    assert torch.allclose(p_b2.data, torch.full_like(p_b2.data, 0.5))
+    assert torch.allclose(p_a2.data, torch.full_like(p_a2.data, 1.0))
+

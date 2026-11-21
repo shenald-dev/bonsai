@@ -309,6 +309,19 @@ def cmd_export(
         source_dir = manifest.merged_model_dir if (manifest.merged_model_dir and Path(manifest.merged_model_dir).exists()) else manifest.output_dir
 
         if format.lower() == "gguf":
+            # If no standalone weight files exist in source_dir, auto-merge adapter if available
+            source_path = Path(source_dir)
+            has_weights = any(source_path.glob("*.safetensors")) or any(source_path.glob("*.bin"))
+            if not has_weights and manifest.adapter_dir and Path(manifest.adapter_dir).exists():
+                console.print("[bold yellow]⚡ No standalone merged weights found. Auto-merging adapter before export...[/bold yellow]")
+                from bonsai.trainers.merger import BonsaiMerger
+                dest_merged = str(Path(manifest.output_dir) / "merged")
+                merger = BonsaiMerger(base_model=manifest.base_model, adapter_path=manifest.adapter_dir, output_dir=dest_merged)
+                merger.merge()
+                manifest.merged_model_dir = dest_merged
+                manifest.save()
+                source_dir = dest_merged
+
             dest = output or str(Path(manifest.output_dir) / f"bonsai-{quantization}.gguf")
             _telemetry = export_gguf(model_dir=source_dir, output_path=dest, quantization=quantization)
             if manifest.quantized_models is None:

@@ -128,18 +128,25 @@ class BonsaiBenchmark:
             for it in range(iterations_per_prompt):
                 if target_device == "cuda":
                     torch.cuda.reset_peak_memory_stats()
+                    torch.cuda.synchronize()
 
                 t0 = time.perf_counter()
                 with torch.no_grad():
                     # Measure TTFT (generate 1 token)
                     _ = model.generate(**inputs, max_new_tokens=1, pad_token_id=tokenizer.eos_token_id)
+                if target_device == "cuda":
+                    torch.cuda.synchronize()
                 t_first = time.perf_counter()
                 ttft_ms = round((t_first - t0) * 1000, 2)
 
                 # Generate remaining tokens
+                if target_device == "cuda":
+                    torch.cuda.synchronize()
                 t_start_full = time.perf_counter()
                 with torch.no_grad():
                     out_full = model.generate(**inputs, max_new_tokens=max_new_tokens, pad_token_id=tokenizer.eos_token_id)
+                if target_device == "cuda":
+                    torch.cuda.synchronize()
                 t_end_full = time.perf_counter()
 
                 total_time = t_end_full - t_start_full

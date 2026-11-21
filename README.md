@@ -249,58 +249,62 @@ for chunk in stream:
 
 ## 🧪 Automated Testing & Invariants
 
-Bonsai is continuously verified with 42 automated unit and integration tests:
+Bonsai is continuously verified with 46 automated unit and integration tests:
 
 ```bash
 pytest tests/ -v
 ```
 
 ```
-collected 42 items
+collected 46 items
 tests/test_benchmark.py::test_benchmark_report_metrics PASSED            [  2%]
 tests/test_benchmark.py::test_benchmark_execution_mocked PASSED          [  4%]
-tests/test_cli.py::test_cli_help PASSED                                  [  7%]
-tests/test_cli.py::test_cli_version PASSED                               [  9%]
-tests/test_cli.py::test_cli_probe PASSED                                 [ 11%]
-tests/test_cli.py::test_cli_merge_help PASSED                            [ 14%]
-tests/test_cli.py::test_cli_ui_help PASSED                               [ 16%]
-tests/test_cli.py::test_cli_prune_mocked PASSED                          [ 19%]
-tests/test_cli.py::test_cli_export_help PASSED                           [ 21%]
-tests/test_cli.py::test_cli_benchmark_help PASSED                        [ 23%]
-tests/test_cli.py::test_cli_export_mocked PASSED                         [ 26%]
-tests/test_curator.py::test_shannon_entropy PASSED                       [ 28%]
-tests/test_curator.py::test_jaccard_similarity PASSED                    [ 30%]
-tests/test_curator.py::test_curation_filtering PASSED                    [ 33%]
-tests/test_evaluator_multimetric.py::test_evaluate_json_payload PASSED   [ 35%]
-tests/test_evaluator_multimetric.py::test_evaluate_freeform_text PASSED  [ 38%]
-tests/test_gguf_exporter.py::test_quantize_q8_0 PASSED                   [ 40%]
-tests/test_gguf_exporter.py::test_quantize_q4_0 PASSED                   [ 42%]
-tests/test_gguf_exporter.py::test_gguf_export_roundtrip PASSED           [ 45%]
-tests/test_holdout_leakage.py::test_zero_data_leakage PASSED             [ 47%]
-tests/test_holdout_leakage.py::test_deterministic_seed_reproducibility PASSED [ 50%]
-tests/test_ingest.py::test_ingest_prompt_goal PASSED                     [ 52%]
-tests/test_ingest.py::test_ingest_files PASSED                           [ 54%]
-tests/test_ingest.py::test_ingest_empty_directory PASSED                 [ 57%]
-tests/test_manifest.py::test_manifest_roundtrip PASSED                   [ 59%]
-tests/test_merger.py::test_merger_initialization PASSED                  [ 61%]
-tests/test_merger.py::test_merger_execution PASSED                       [ 64%]
-tests/test_merger.py::test_multi_adapter_fusion PASSED                   [ 66%]
-tests/test_multi_archetype_teacher.py::test_teacher_goal_invoice_synthesis PASSED [ 69%]
-tests/test_multi_archetype_teacher.py::test_teacher_goal_support_triage_synthesis PASSED [ 71%]
-tests/test_multi_archetype_teacher.py::test_teacher_goal_sql_synthesis PASSED [ 73%]
-tests/test_multi_archetype_teacher.py::test_teacher_csv_tabular_extraction PASSED [ 76%]
-tests/test_multi_archetype_teacher.py::test_teacher_code_function_extraction PASSED [ 78%]
-tests/test_multi_archetype_teacher.py::test_teacher_preformatted_alpaca_and_messages PASSED [ 80%]
-tests/test_multi_archetype_teacher.py::test_teacher_domain_adaptive_augmentation PASSED [ 83%]
-tests/test_multi_archetype_teacher.py::test_teacher_reasoning_cot_synthesis PASSED [ 85%]
-tests/test_probe.py::test_probe_hardware_structure PASSED                [ 88%]
-tests/test_probe.py::test_probe_jargon_translations PASSED               [ 90%]
-tests/test_web_server.py::test_server_init PASSED                        [ 92%]
+tests/test_cli.py::test_cli_help PASSED                                  [  6%]
+tests/test_cli.py::test_cli_version PASSED                               [  8%]
+tests/test_cli.py::test_cli_probe PASSED                                 [ 10%]
+tests/test_cli.py::test_cli_merge_help PASSED                            [ 13%]
+tests/test_cli.py::test_cli_ui_help PASSED                               [ 15%]
+tests/test_cli.py::test_cli_prune_mocked PASSED                          [ 17%]
+tests/test_cli.py::test_cli_export_help PASSED                           [ 19%]
+tests/test_cli.py::test_cli_benchmark_help PASSED                        [ 21%]
+tests/test_cli.py::test_cli_export_mocked PASSED                         [ 23%]
+tests/test_curator.py::test_shannon_entropy PASSED                       [ 26%]
+tests/test_curator.py::test_jaccard_similarity PASSED                    [ 28%]
+tests/test_curator.py::test_curation_filtering PASSED                    [ 30%]
+tests/test_curator.py::test_cot_reasoning_and_bracket_curation PASSED    [ 32%]
+tests/test_evaluator_multimetric.py::test_evaluate_json_payload PASSED   [ 34%]
+tests/test_evaluator_multimetric.py::test_evaluate_freeform_text PASSED  [ 36%]
+tests/test_gguf_exporter.py::test_quantize_q8_0 PASSED                   [ 39%]
+tests/test_gguf_exporter.py::test_quantize_q4_0 PASSED                   [ 41%]
+tests/test_gguf_exporter.py::test_quantize_zeros_and_unaligned PASSED   [ 43%]
+tests/test_gguf_exporter.py::test_empty_model_dir_raises PASSED          [ 45%]
+tests/test_gguf_exporter.py::test_gguf_export_roundtrip PASSED           [ 47%]
+tests/test_holdout_leakage.py::test_zero_data_leakage PASSED             [ 50%]
+tests/test_holdout_leakage.py::test_deterministic_seed_reproducibility PASSED [ 52%]
+tests/test_ingest.py::test_ingest_prompt_goal PASSED                     [ 54%]
+tests/test_ingest.py::test_ingest_files PASSED                           [ 56%]
+tests/test_ingest.py::test_ingest_empty_directory PASSED                 [ 58%]
+tests/test_manifest.py::test_manifest_roundtrip PASSED                   [ 60%]
+tests/test_merger.py::test_merger_initialization PASSED                  [ 63%]
+tests/test_merger.py::test_merger_execution PASSED                       [ 65%]
+tests/test_merger.py::test_multi_adapter_fusion PASSED                   [ 67%]
+tests/test_merger.py::test_multi_adapter_real_tensor_scaling PASSED     [ 69%]
+tests/test_multi_archetype_teacher.py::test_teacher_goal_invoice_synthesis PASSED [ 71%]
+tests/test_multi_archetype_teacher.py::test_teacher_goal_support_triage_synthesis PASSED [ 73%]
+tests/test_multi_archetype_teacher.py::test_teacher_goal_sql_synthesis PASSED [ 76%]
+tests/test_multi_archetype_teacher.py::test_teacher_csv_tabular_extraction PASSED [ 78%]
+tests/test_multi_archetype_teacher.py::test_teacher_code_function_extraction PASSED [ 80%]
+tests/test_multi_archetype_teacher.py::test_teacher_preformatted_alpaca_and_messages PASSED [ 82%]
+tests/test_multi_archetype_teacher.py::test_teacher_domain_adaptive_augmentation PASSED [ 84%]
+tests/test_multi_archetype_teacher.py::test_teacher_reasoning_cot_synthesis PASSED [ 86%]
+tests/test_probe.py::test_probe_hardware_structure PASSED                [ 89%]
+tests/test_probe.py::test_probe_jargon_translations PASSED               [ 91%]
+tests/test_web_server.py::test_server_init PASSED                        [ 93%]
 tests/test_web_server.py::test_server_generate_mocked PASSED             [ 95%]
 tests/test_web_server.py::test_handler_endpoints PASSED                  [ 97%]
 tests/test_web_server.py::test_handler_streaming_and_embeddings PASSED   [100%]
 
-============================= 42 passed in 45.87s =============================
+============================= 46 passed in 46.50s =============================
 ```
 
 ---

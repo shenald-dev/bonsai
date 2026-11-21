@@ -172,3 +172,23 @@ def test_handler_streaming_and_embeddings(tmp_path):
     handler.do_POST()
     handler.send_response.assert_called_with(413)
 
+    # 5. Test Malformed JSON (400)
+    handler.path = "/v1/chat/completions"
+    handler.wfile = BytesIO()
+    bad_json = b"{\"unclosed: json"
+    handler.headers = {"Content-Length": str(len(bad_json))}
+    handler.rfile = BytesIO(bad_json)
+
+    handler.do_POST()
+    handler.send_response.assert_called_with(400)
+
+    # 6. Test Missing Messages and Prompt (400)
+    handler.path = "/v1/chat/completions"
+    handler.wfile = BytesIO()
+    empty_payload = json.dumps({}).encode("utf-8")
+    handler.headers = {"Content-Length": str(len(empty_payload))}
+    handler.rfile = BytesIO(empty_payload)
+
+    handler.do_POST()
+    handler.send_response.assert_called_with(400)
+

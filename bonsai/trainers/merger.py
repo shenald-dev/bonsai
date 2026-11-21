@@ -98,17 +98,25 @@ class BonsaiMerger:
                 peft_model = PeftModel.from_pretrained(current_model, str(ad_path)).to(target_device)
 
                 with torch.no_grad():
+                    # Identify if lora_B parameters exist to scale only one matrix factor (Delta W = alpha/r * B @ A),
+                    # avoiding the catastrophic weight^2 scaling bug when multiplying both A and B.
+                    has_lora_b = any("lora_b" in n.lower() for n, _ in peft_model.named_parameters())
+                    target_tag = "lora_b" if has_lora_b else "lora_"
+
                     for name, param in peft_model.named_parameters():
-                        if "lora_" in name:
+                        if target_tag in name.lower():
                             if isinstance(param, torch.Tensor):
                                 if self.method == "dare":
-                                    mask = (torch.rand_like(param) < self.density).float()
-                                    param.mul_(mask * (1.0 / max(self.density, 1e-4)))
+                                    mask = (torch.rand_like(param.data) < self.density).float()
+                                    param.data.mul_(mask * (1.0 / max(self.density, 1e-4)))
                                 elif self.method == "ties":
-                                    threshold = torch.quantile(param.abs(), 1.0 - self.density)
-                                    param.mul_((param.abs() >= threshold).float())
+                                    threshold = torch.quantile(param.data.abs(), 1.0 - self.density)
+                                    param.data.mul_((param.data.abs() >= threshold).float())
                             if weight != 1.0:
-                                param.mul_(weight)
+                                if hasattr(param, "data") and isinstance(param.data, torch.Tensor):
+                                    param.data.mul_(weight)
+                                else:
+                                    param.mul_(weight)
 
                 current_model = peft_model.merge_and_unload()
             merged_model = current_model

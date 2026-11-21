@@ -198,6 +198,7 @@ def quantize_to_q8_0(arr: np.ndarray) -> bytes:
     Block size: 32 elements.
     Block structure: float16 scale `d`, followed by 32 int8 values.
     Total block size: 2 bytes (f16) + 32 bytes = 34 bytes per 32 weights.
+    Vectorized with NumPy structured arrays for zero-loop performance.
     """
     flat = arr.astype(np.float32).flatten()
     remainder = len(flat) % 32
@@ -217,22 +218,41 @@ def quantize_to_q8_0(arr: np.ndarray) -> bytes:
     quantized_blocks = np.clip(np.round(blocks / scales[:, None]), -128, 127).astype(np.int8)
     scales_f16 = scales.astype(np.float16)
 
-    # Interleave scale (2 bytes) + 32 int8 bytes
-    out_buf = bytearray(n_blocks * 34)
-    for i in range(n_blocks):
-        offset = i * 34
-        out_buf[offset:offset+2] = scales_f16[i].tobytes()
-        out_buf[offset+2:offset+34] = quantized_blocks[i].tobytes()
+    # Vectorized binary block construction (34 bytes per block)
+    dt = np.dtype([("d", np.float16), ("qs", np.int8, (32,))])
+    arr_out = np.empty(n_blocks, dtype=dt)
+    arr_out["d"] = scales_f16
+    arr_out["qs"] = quantized_blocks
 
-    return bytes(out_buf)
+    return arr_out.tobytes()
+
+
+def dequantize_q8_0(raw_bytes: bytes) -> np.ndarray:
+    """
+    Dequantizes GGML Q8_0 bytes back to float32 according to GGML specification:
+    x[j] = d * qs[j]
+    """
+    dt = np.dtype([("d", np.float16), ("qs", np.int8, (32,))])
+    blocks = np.frombuffer(raw_bytes, dtype=dt)
+    scales = blocks["d"].astype(np.float32)
+    qs = blocks["qs"].astype(np.float32)
+    reconstructed = qs * scales[:, None]
+    return reconstructed.flatten()
 
 
 def quantize_to_q4_0(arr: np.ndarray) -> bytes:
     """
-    Quantizes a float32 numpy array to GGML Q4_0 format.
+    Quantizes a float32 numpy array to GGML Q4_0 format according to the official GGML spec.
     Block size: 32 elements.
-    Block structure: float16 scale `d`, followed by 16 bytes (each storing two 4-bit signed ints).
+    Block structure: float16 scale `d`, followed by 16 bytes (each storing two 4-bit nibbles).
     Total block size: 2 bytes (f16) + 16 bytes = 18 bytes per 32 weights.
+
+    GGML Reference Spec:
+      d = max_abs_val_with_sign / -8.0
+      id = 1.0 / d
+      xi0 = clamp(round(x[j] * id + 8.5), 0, 15)  for j in 0..15
+      xi1 = clamp(round(x[j+16] * id + 8.5), 0, 15) for j in 0..15
+      qs[j] = xi0 | (xi1 << 4)
     """
     flat = arr.astype(np.float32).flatten()
     remainder = len(flat) % 32
@@ -243,28 +263,55 @@ def quantize_to_q4_0(arr: np.ndarray) -> bytes:
     n_blocks = len(flat) // 32
     blocks = flat.reshape(n_blocks, 32)
 
-    max_vals = np.max(np.abs(blocks), axis=1)
-    scales = max_vals / 7.0
-    scales = np.where(scales == 0, 1e-8, scales)
+    abs_b = np.abs(blocks)
+    max_idx = np.argmax(abs_b, axis=1)
+    val_max = blocks[np.arange(n_blocks), max_idx]
 
-    # Quantize to 4-bit signed ints [-8, 7]
-    q = np.clip(np.round(blocks / scales[:, None]), -8, 7).astype(np.int8)
-    # Convert to 4-bit unsigned representation
-    q_nibbles = (q & 0x0F)
+    d = np.where(val_max == 0, 0.0, val_max / -8.0)
+    d_f16 = d.astype(np.float16)
+    d_float = d_f16.astype(np.float32)
+    safe_d = np.where(d_float == 0, 1.0, d_float)
+    id_val = np.where(d_float == 0, 0.0, 1.0 / safe_d)
 
-    # Pack pairs: low nibble = even idx, high nibble = odd idx
-    low = q_nibbles[:, 0:16]
-    high = q_nibbles[:, 16:32]
-    packed = (low | (high << 4)).astype(np.uint8)
+    x0 = blocks[:, :16] * id_val[:, None]
+    x1 = blocks[:, 16:] * id_val[:, None]
 
-    scales_f16 = scales.astype(np.float16)
-    out_buf = bytearray(n_blocks * 18)
-    for i in range(n_blocks):
-        offset = i * 18
-        out_buf[offset:offset+2] = scales_f16[i].tobytes()
-        out_buf[offset+2:offset+18] = packed[i].tobytes()
+    xi0 = np.clip(np.floor(x0 + 8.5), 0, 15).astype(np.uint8)
+    xi1 = np.clip(np.floor(x1 + 8.5), 0, 15).astype(np.uint8)
+    qs = xi0 | (xi1 << 4)
 
-    return bytes(out_buf)
+    # Vectorized binary block construction (18 bytes per block)
+    dt = np.dtype([("d", np.float16), ("qs", np.uint8, (16,))])
+    arr_out = np.empty(n_blocks, dtype=dt)
+    arr_out["d"] = d_f16
+    arr_out["qs"] = qs
+
+    return arr_out.tobytes()
+
+
+def dequantize_q4_0(raw_bytes: bytes) -> np.ndarray:
+    """
+    Dequantizes GGML Q4_0 bytes back to float32 according to official GGML specification:
+    xi0 = (qs[j] & 0x0F) - 8
+    xi1 = (qs[j] >> 4) - 8
+    x[j] = xi0 * d
+    x[j+16] = xi1 * d
+    """
+    dt = np.dtype([("d", np.float16), ("qs", np.uint8, (16,))])
+    blocks = np.frombuffer(raw_bytes, dtype=dt)
+    scales = blocks["d"].astype(np.float32)
+    qs = blocks["qs"]
+
+    n_blocks = len(blocks)
+    reconstructed = np.empty((n_blocks, 32), dtype=np.float32)
+
+    xi0 = (qs & 0x0F).astype(np.float32) - 8.0
+    xi1 = (qs >> 4).astype(np.float32) - 8.0
+
+    reconstructed[:, :16] = xi0 * scales[:, None]
+    reconstructed[:, 16:] = xi1 * scales[:, None]
+
+    return reconstructed.flatten()
 
 
 class GGUFExporter:
@@ -322,6 +369,12 @@ class GGUFExporter:
                 loaded = torch.load(str(pf), map_location="cpu")
                 if isinstance(loaded, dict):
                     weight_dict.update(loaded)
+
+        if not weight_dict:
+            raise ValueError(
+                f"No Safetensors (*.safetensors) or PyTorch (*.bin) weight files found in '{self.model_dir}'. "
+                f"Please ensure standalone model weights exist or merge your LoRA adapter first using 'bonsai merge'."
+            )
 
         with open(self.output_path, "wb") as f:
             writer = GGUFWriter(f)
