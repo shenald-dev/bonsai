@@ -192,3 +192,60 @@ def test_handler_streaming_and_embeddings(tmp_path):
     handler.do_POST()
     handler.send_response.assert_called_with(400)
 
+    # 7. Test Invalid Content-Length (400)
+    handler.path = "/v1/chat/completions"
+    handler.wfile = BytesIO()
+    handler.headers = {"Content-Length": "invalid"}
+    handler.rfile = BytesIO(b"")
+    handler.do_POST()
+    handler.send_response.assert_called_with(400)
+
+    handler.wfile = BytesIO()
+    handler.headers = {"Content-Length": "-5"}
+    handler.rfile = BytesIO(b"")
+    handler.do_POST()
+    handler.send_response.assert_called_with(400)
+
+    # 8. Test Invalid messages / max_tokens payload (400)
+    handler.wfile = BytesIO()
+    bad_msgs = json.dumps({"messages": "not-a-list"}).encode("utf-8")
+    handler.headers = {"Content-Length": str(len(bad_msgs))}
+    handler.rfile = BytesIO(bad_msgs)
+    handler.do_POST()
+    handler.send_response.assert_called_with(400)
+
+    handler.wfile = BytesIO()
+    bad_max = json.dumps({"messages": [{"role": "user", "content": "hi"}], "max_tokens": "abc"}).encode("utf-8")
+    handler.headers = {"Content-Length": str(len(bad_max))}
+    handler.rfile = BytesIO(bad_max)
+    handler.do_POST()
+    handler.send_response.assert_called_with(400)
+
+
+def test_html_template_escapes_and_code_regex():
+    from bonsai.web_server import HTML_TEMPLATE
+
+    assert "function escapeHtml(" in HTML_TEMPLATE
+    assert r"([\s\S]*?)" in HTML_TEMPLATE
+    assert r"([\\s\\S]*?)" not in HTML_TEMPLATE
+
+
+def test_generate_stream_does_not_hang_on_error(tmp_path):
+    server = BonsaiServer(target_path=str(tmp_path))
+    server.model = MagicMock()
+    server.tokenizer = MagicMock()
+    server.device = "cpu"
+    server.tokenizer.apply_chat_template.return_value = "prompt"
+    mock_input_ids = MagicMock()
+    mock_input_ids.shape = [1, 3]
+    server.tokenizer.return_value = {"input_ids": mock_input_ids}
+    server.tokenizer.eos_token_id = 2
+
+    # First call (streaming) raises inside model.generate; fallback generate() succeeds
+    server.model.generate.side_effect = [RuntimeError("boom"), [MagicMock()]]
+    server.tokenizer.decode.return_value = "fallback response"
+
+    chunks = list(server.generate_stream([{"role": "user", "content": "hi"}]))
+    assert chunks == ["fallback response"]
+
+

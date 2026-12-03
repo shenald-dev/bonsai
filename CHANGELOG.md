@@ -5,6 +5,16 @@ All notable changes to the "Bonsai" project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Fixed CUDA `float16` `RuntimeError` in `BonsaiMerger` TIES merging by computing `torch.quantile` in `float32` and matching mask dtype to parameter dtype.
+- Fixed potential streaming hang and autograd VRAM leak in `BonsaiServer.generate_stream` by wrapping generation in `torch.no_grad()` and closing `TextIteratorStreamer` in a `finally` block.
+- Fixed Web UI XSS risk and broken fenced-code regex in `HTML_TEMPLATE` (`bonsai/web_server.py`), and added HTTP 400 validation for malformed `Content-Length`, `messages`, `max_tokens`, and `temperature` inputs.
+- Escaped HTML/SVG report sample outputs in `bonsai/evaluators/reporter.py` (preserving `<think>` tags safely), fixed `+-` negative delta formatting, and synchronized package/report version strings to `2.0.0`.
+- Skipped fully-masked training samples in `BonsaiTrainer.train` to prevent `NaN` loss when prompts exceed `max_seq_len`.
+- Enforced `weights_only=True` when loading `.bin` checkpoints in `GGUFExporter`, excluded `bonsai_pruned` demo artifacts from setuptools package discovery, removed unused `seen_outputs` in `DataCurator`, and bumped minimum `requests>=2.33.0` to resolve `PYSEC-2026-2275`.
+
 ## [2.0.0] - 2026-11-21
 
 ### Added

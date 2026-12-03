@@ -74,7 +74,6 @@ class DataCurator:
             "near_duplicate": 0
         }
 
-        seen_outputs: List[str] = []
         seen_ngrams: List[Set[str]] = []
 
         for p in pairs:
@@ -136,7 +135,6 @@ class DataCurator:
                 rejection_reasons["near_duplicate"] += 1
                 continue
 
-            seen_outputs.append(out)
             seen_ngrams.append(curr_ngrams)
             curated.append(p)
 

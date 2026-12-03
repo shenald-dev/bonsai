@@ -311,17 +311,26 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       promptInput.focus();
     }
 
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     function appendMessage(role, text, telemetry = null) {
       const msgDiv = document.createElement('div');
       msgDiv.className = `message ${role}`;
 
-      let formattedText = text;
+      let formattedText = escapeHtml(text);
       if (text.includes('```')) {
-        formattedText = text.replace(/```(?:json)?\s*([\\s\\S]*?)\\s*```/g, '<pre><code>$1</code></pre>');
+        formattedText = formattedText.replace(/```(?:json)?\s*([\s\S]*?)\s*```/g, '<pre><code>$1</code></pre>');
       } else if (text.trim().startsWith('{') && text.trim().endsWith('}')) {
         try {
           const parsed = JSON.parse(text);
-          formattedText = '<pre><code>' + JSON.stringify(parsed, null, 2) + '</code></pre>';
+          formattedText = '<pre><code>' + escapeHtml(JSON.stringify(parsed, null, 2)) + '</code></pre>';
         } catch (e) {}
       }
 
@@ -567,6 +576,7 @@ class BonsaiServer:
     def generate_stream(self, messages: list, max_tokens: int = 256, temperature: float = 0.0):
         """Streams conversation completion token-by-token using TextIteratorStreamer."""
         from threading import Thread
+        import torch
 
         if not self.model or not self.tokenizer:
             self.load_model()
@@ -580,12 +590,18 @@ class BonsaiServer:
         else:
             inputs = raw_inputs
 
+        streamer = None
+
         def _run_gen():
             with self._lock:
                 try:
-                    self.model.generate(**gen_kwargs)
+                    with torch.no_grad():
+                        self.model.generate(**gen_kwargs)
                 except Exception:
                     pass
+                finally:
+                    if streamer is not None:
+                        streamer.end()
 
         try:
             from transformers import TextIteratorStreamer
@@ -608,8 +624,9 @@ class BonsaiServer:
 
             yielded_any = False
             for text_chunk in streamer:
-                yielded_any = True
-                yield text_chunk
+                if text_chunk:
+                    yielded_any = True
+                    yield text_chunk
 
             thread.join(timeout=1.0)
             if not yielded_any:
@@ -696,6 +713,19 @@ def create_handler_class(server_instance: BonsaiServer):
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
 
+        def _send_json_error(self, status_code: int, message: str, error_type: str = "invalid_request_error"):
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "error": {
+                    "message": message,
+                    "type": error_type,
+                    "code": status_code
+                }
+            }).encode("utf-8"))
+
         def do_OPTIONS(self):
             self.send_response(204)
             self._send_cors_headers()
@@ -748,7 +778,16 @@ def create_handler_class(server_instance: BonsaiServer):
                 self.end_headers()
 
         def do_POST(self):
-            content_len = int(self.headers.get("Content-Length", 0))
+            raw_cl = self.headers.get("Content-Length", "0")
+            try:
+                content_len = int(raw_cl)
+            except (TypeError, ValueError):
+                content_len = -1
+
+            if content_len < 0:
+                self._send_json_error(400, "Invalid Content-Length header")
+                return
+
             max_len = 16 * 1024 * 1024  # 16MB limit
             if content_len > max_len:
                 self.send_response(413)
@@ -758,21 +797,15 @@ def create_handler_class(server_instance: BonsaiServer):
                 self.wfile.write(json.dumps({"error": "Payload too large. Maximum allowed size is 16MB."}).encode("utf-8"))
                 return
 
-            body = self.rfile.read(content_len).decode("utf-8") if content_len > 0 else "{}"
+            body = self.rfile.read(content_len).decode("utf-8", errors="replace") if content_len > 0 else "{}"
             try:
                 data = json.loads(body) if body else {}
             except Exception as e:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps({
-                    "error": {
-                        "message": f"Malformed JSON request: {str(e)}",
-                        "type": "invalid_request_error",
-                        "code": 400
-                    }
-                }).encode("utf-8"))
+                self._send_json_error(400, f"Malformed JSON request: {str(e)}")
+                return
+
+            if not isinstance(data, dict):
+                self._send_json_error(400, "Request body must be a JSON object")
                 return
 
             # OpenAI Compatible Chat Completions Endpoint
@@ -781,26 +814,23 @@ def create_handler_class(server_instance: BonsaiServer):
                 if not messages:
                     prompt = data.get("prompt")
                     if prompt is None:
-                        self.send_response(400)
-                        self.send_header("Content-Type", "application/json; charset=utf-8")
-                        self._send_cors_headers()
-                        self.end_headers()
-                        self.wfile.write(json.dumps({
-                            "error": {
-                                "message": "Missing required field: 'messages' or 'prompt'",
-                                "type": "invalid_request_error",
-                                "code": 400
-                            }
-                        }).encode("utf-8"))
+                        self._send_json_error(400, "Missing required field: 'messages' or 'prompt'")
                         return
-                    messages = [{"role": "user", "content": prompt}]
+                    messages = [{"role": "user", "content": str(prompt)}]
+                elif not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+                    self._send_json_error(400, "'messages' must be a list of message objects")
+                    return
 
                 has_system = any(m.get("role") == "system" for m in messages)
                 if not has_system:
                     messages = [{"role": "system", "content": server_instance.system_directive}] + messages
 
-                max_tokens = data.get("max_tokens", 256)
-                temperature = data.get("temperature", 0.0)
+                try:
+                    max_tokens = max(1, int(data.get("max_tokens", 256)))
+                    temperature = max(0.0, float(data.get("temperature", 0.0)))
+                except (TypeError, ValueError):
+                    self._send_json_error(400, "'max_tokens' and 'temperature' must be valid numbers")
+                    return
                 is_stream = bool(data.get("stream", False))
 
                 if is_stream:

@@ -366,7 +366,7 @@ class GGUFExporter:
                 weight_dict.update(loaded)
         elif pytorch_files:
             for pf in pytorch_files:
-                loaded = torch.load(str(pf), map_location="cpu")
+                loaded = torch.load(str(pf), map_location="cpu", weights_only=True)
                 if isinstance(loaded, dict):
                     weight_dict.update(loaded)
 

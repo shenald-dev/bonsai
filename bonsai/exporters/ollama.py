@@ -4,7 +4,7 @@ Generates Ollama Modelfiles and zero-dependency local inference servers.
 """
 
 from pathlib import Path
-from bonsai.core.constants import DEFAULT_SYSTEM_DIRECTIVE
+from bonsai.core.constants import BONSAI_VERSION, DEFAULT_SYSTEM_DIRECTIVE
 
 def export_ollama_modelfile(
     base_model: str,
@@ -15,7 +15,7 @@ def export_ollama_modelfile(
     """Creates an Ollama Modelfile ready for instant `ollama create bonsai-mini -f Modelfile`."""
     file_path = Path(output_path)
     content = f"""# Bonsai Cultivated Model
-# Exported by Bonsai v0.1
+# Exported by Bonsai v{BONSAI_VERSION}
 
 FROM {base_model}
 ADAPTER {adapter_path}

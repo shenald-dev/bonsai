@@ -107,11 +107,11 @@ class BonsaiMerger:
                         if target_tag in name.lower():
                             if isinstance(param, torch.Tensor):
                                 if self.method == "dare":
-                                    mask = (torch.rand_like(param.data) < self.density).float()
+                                    mask = (torch.rand(param.data.shape, device=param.data.device, dtype=torch.float32) < self.density).to(param.data.dtype)
                                     param.data.mul_(mask * (1.0 / max(self.density, 1e-4)))
                                 elif self.method == "ties":
-                                    threshold = torch.quantile(param.data.abs(), 1.0 - self.density)
-                                    param.data.mul_((param.data.abs() >= threshold).float())
+                                    threshold = torch.quantile(param.data.abs().float(), 1.0 - self.density)
+                                    param.data.mul_((param.data.abs() >= threshold).to(param.data.dtype))
                             if weight != 1.0:
                                 if hasattr(param, "data") and isinstance(param.data, torch.Tensor):
                                     param.data.mul_(weight)

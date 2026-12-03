@@ -50,3 +50,58 @@ def test_evaluate_freeform_text():
     valid3, score3 = exam._evaluate_payload(mismatched_out, expected)
     assert valid3 is False
     assert score3 < 30.0
+
+
+def test_reporter_escapes_html_and_formats_negative_deltas(tmp_path):
+    from bonsai.evaluators.exam import ExamScorecard, ExamSampleResult
+    from bonsai.evaluators.reporter import export_html_report, export_svg_report
+    from bonsai.core.constants import BONSAI_VERSION
+
+    sample = ExamSampleResult(
+        prompt="Analyze <script>alert(1)</script> crash",
+        expected_output="ok",
+        base_output="<think>base</think><img src=x onerror=alert(1)>",
+        bonsai_output="<think>step 1</think>{\"status\": \"ok\"}",
+        base_valid_json=False,
+        bonsai_valid_json=True,
+        base_field_match_pct=50.0,
+        bonsai_field_match_pct=40.0,
+        base_latency_ms=100.0,
+        bonsai_latency_ms=80.0,
+        base_tokens_sec=10.0,
+        bonsai_tokens_sec=12.0,
+    )
+    scorecard = ExamScorecard(
+        base_model_name="Qwen/Qwen2.5-Coder-0.5B-Instruct",
+        bonsai_model_name="Bonsai Cultivated Micro-AI",
+        total_exam_questions=1,
+        base_schema_validity_pct=0.0,
+        bonsai_schema_validity_pct=100.0,
+        base_task_accuracy_pct=50.0,
+        bonsai_task_accuracy_pct=40.0,
+        base_hallucination_pct=100.0,
+        bonsai_hallucination_pct=0.0,
+        base_avg_latency_ms=100.0,
+        bonsai_avg_latency_ms=80.0,
+        base_tokens_sec=10.0,
+        bonsai_tokens_sec=12.0,
+        peak_vram_mb=512.0,
+        sample_comparisons=[sample],
+    )
+
+    html_out = tmp_path / "report.html"
+    svg_out = tmp_path / "report.svg"
+    export_html_report(scorecard, str(html_out))
+    export_svg_report(scorecard, str(svg_out))
+
+    html_text = html_out.read_text(encoding="utf-8")
+    svg_text = svg_out.read_text(encoding="utf-8")
+
+    assert "<script>alert(1)</script>" not in html_text
+    assert "&lt;think&gt;step 1&lt;/think&gt;" in html_text
+    assert "+-10.0%" not in html_text
+    assert "-10.0% vs Raw Base" in html_text
+    assert "+-10.0%" not in svg_text
+    assert "-10.0%" in svg_text
+    assert f"Bonsai v{BONSAI_VERSION}" in svg_text
+

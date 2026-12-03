@@ -14,9 +14,11 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+import html
 from pathlib import Path
 from rich.console import Console
 from rich.table import Table
+from bonsai.core.constants import BONSAI_VERSION
 from bonsai.evaluators.exam import ExamScorecard
 
 console = Console(force_terminal=True, legacy_windows=False)
@@ -100,6 +102,9 @@ def export_svg_report(scorecard: ExamScorecard, output_path: str = "bonsai-repor
     """Generates a standalone, beautiful SVG scorecard for GitHub / social media."""
     schema_delta = scorecard.bonsai_schema_validity_pct - scorecard.base_schema_validity_pct
     acc_delta = scorecard.bonsai_task_accuracy_pct - scorecard.base_task_accuracy_pct
+    schema_delta_str = f"{schema_delta:+.1f}%"
+    acc_delta_str = f"{acc_delta:+.1f}%"
+    base_model_label = html.escape(scorecard.base_model_name.split('/')[-1])
 
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 850 480" width="850" height="480">
   <defs>
@@ -123,7 +128,7 @@ def export_svg_report(scorecard: ExamScorecard, output_path: str = "bonsai-repor
   <!-- Base Model vs Distilled Badge -->
   <rect x="40" y="110" width="365" height="70" rx="10" fill="#16221c" stroke="#233d2e"/>
   <text x="60" y="138" fill="#94a3b8" font-size="12" font-family="sans-serif">BASE MODEL (RAW)</text>
-  <text x="60" y="162" fill="#f59e0b" font-size="16" font-weight="bold" font-family="sans-serif">{scorecard.base_model_name.split('/')[-1]}</text>
+  <text x="60" y="162" fill="#f59e0b" font-size="16" font-weight="bold" font-family="sans-serif">{base_model_label}</text>
 
   <rect x="445" y="110" width="365" height="70" rx="10" fill="#132c20" stroke="#10b981"/>
   <text x="465" y="138" fill="#a7f3d0" font-size="12" font-family="sans-serif">CULTIVATED MICRO-MODEL</text>
@@ -135,7 +140,7 @@ def export_svg_report(scorecard: ExamScorecard, output_path: str = "bonsai-repor
   <text x="350" y="232" fill="#f59e0b" font-size="14" font-family="sans-serif">{scorecard.base_schema_validity_pct:.1f}%</text>
   <text x="520" y="232" fill="#34d399" font-size="15" font-weight="bold" font-family="sans-serif">{scorecard.bonsai_schema_validity_pct:.1f}%</text>
   <rect x="680" y="214" width="110" height="26" rx="13" fill="#064e3b"/>
-  <text x="735" y="231" fill="#6ee7b7" font-size="12" font-weight="bold" font-family="sans-serif" text-anchor="middle">+{schema_delta:.1f}%</text>
+  <text x="735" y="231" fill="#6ee7b7" font-size="12" font-weight="bold" font-family="sans-serif" text-anchor="middle">{schema_delta_str}</text>
 
   <!-- Metric 2: Task Accuracy -->
   <rect x="40" y="262" width="770" height="52" rx="8" fill="#131e18"/>
@@ -143,7 +148,7 @@ def export_svg_report(scorecard: ExamScorecard, output_path: str = "bonsai-repor
   <text x="350" y="294" fill="#f59e0b" font-size="14" font-family="sans-serif">{scorecard.base_task_accuracy_pct:.1f}%</text>
   <text x="520" y="294" fill="#34d399" font-size="15" font-weight="bold" font-family="sans-serif">{scorecard.bonsai_task_accuracy_pct:.1f}%</text>
   <rect x="680" y="276" width="110" height="26" rx="13" fill="#064e3b"/>
-  <text x="735" y="293" fill="#6ee7b7" font-size="12" font-weight="bold" font-family="sans-serif" text-anchor="middle">+{acc_delta:.1f}%</text>
+  <text x="735" y="293" fill="#6ee7b7" font-size="12" font-weight="bold" font-family="sans-serif" text-anchor="middle">{acc_delta_str}</text>
 
   <!-- Metric 3: Speed & Memory -->
   <rect x="40" y="324" width="770" height="52" rx="8" fill="#131e18"/>
@@ -154,7 +159,7 @@ def export_svg_report(scorecard: ExamScorecard, output_path: str = "bonsai-repor
   <text x="735" y="355" fill="#34d399" font-size="12" font-weight="bold" font-family="sans-serif" text-anchor="middle">{scorecard.peak_vram_mb:.0f} MB RAM</text>
 
   <!-- Footer -->
-  <text x="40" y="440" fill="#64748b" font-size="12" font-family="sans-serif">Cultivated with Bonsai v0.1 • Tested on Unseen 15% Blind Holdout Set</text>
+  <text x="40" y="440" fill="#64748b" font-size="12" font-family="sans-serif">Cultivated with Bonsai v{BONSAI_VERSION} • Tested on Unseen 15% Blind Holdout Set</text>
   <text x="810" y="440" fill="#10b981" font-size="12" font-weight="bold" font-family="sans-serif" text-anchor="end">uvx bonsai prune ./data</text>
 </svg>"""
 
@@ -165,26 +170,31 @@ def export_html_report(scorecard: ExamScorecard, output_path: str = "bonsai-repo
     """Generates an interactive, standalone HTML report card."""
     schema_delta = scorecard.bonsai_schema_validity_pct - scorecard.base_schema_validity_pct
     acc_delta = scorecard.bonsai_task_accuracy_pct - scorecard.base_task_accuracy_pct
+    schema_delta_str = f"{schema_delta:+.1f}%"
+    acc_delta_str = f"{acc_delta:+.1f}%"
 
     sample_html = ""
     for idx, s in enumerate(scorecard.sample_comparisons):
+        escaped_prompt = html.escape(s.prompt[:160])
+        escaped_base = html.escape(s.base_output)
+        escaped_bonsai = html.escape(s.bonsai_output)
         sample_html += f"""
         <div class="sample-card">
-          <div class="sample-prompt"><strong>Prompt #{idx+1}:</strong> {s.prompt[:160]}...</div>
+          <div class="sample-prompt"><strong>Prompt #{idx+1}:</strong> {escaped_prompt}...</div>
           <div class="sample-grid">
             <div class="sample-col base">
               <span class="badge badge-fail">Raw Base Model ({'Valid JSON' if s.base_valid_json else 'Malformed / Rambling'})</span>
-              <pre>{s.base_output}</pre>
+              <pre>{escaped_base}</pre>
             </div>
             <div class="sample-col bonsai">
               <span class="badge badge-success">Cultivated Bonsai (Strict JSON • {s.bonsai_field_match_pct:.0f}% Match)</span>
-              <pre>{s.bonsai_output}</pre>
+              <pre>{escaped_bonsai}</pre>
             </div>
           </div>
         </div>
         """
 
-    html = f"""<!DOCTYPE html>
+    html_doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -296,12 +306,12 @@ def export_html_report(scorecard: ExamScorecard, output_path: str = "bonsai-repo
       <div class="metric-box">
         <div class="metric-title">Schema Validity</div>
         <div class="metric-value">{scorecard.bonsai_schema_validity_pct:.1f}%</div>
-        <div class="metric-sub">+{schema_delta:.1f}% vs Raw Base</div>
+        <div class="metric-sub">{schema_delta_str} vs Raw Base</div>
       </div>
       <div class="metric-box">
         <div class="metric-title">Extraction Accuracy</div>
         <div class="metric-value">{scorecard.bonsai_task_accuracy_pct:.1f}%</div>
-        <div class="metric-sub">+{acc_delta:.1f}% vs Raw Base</div>
+        <div class="metric-sub">{acc_delta_str} vs Raw Base</div>
       </div>
       <div class="metric-box">
         <div class="metric-title">Inference Speed</div>
@@ -317,5 +327,5 @@ def export_html_report(scorecard: ExamScorecard, output_path: str = "bonsai-repo
 </html>
 """
 
-    Path(output_path).write_text(html, encoding="utf-8")
+    Path(output_path).write_text(html_doc, encoding="utf-8")
     console.print(f"[bold green]🌐 Interactive HTML Report generated:[/bold green] [cyan]{output_path}[/cyan]")

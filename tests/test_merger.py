@@ -155,3 +155,41 @@ def test_multi_adapter_real_tensor_scaling(mock_peft_from_pretrained, mock_base_
     assert torch.allclose(p_b2.data, torch.full_like(p_b2.data, 0.5))
     assert torch.allclose(p_a2.data, torch.full_like(p_a2.data, 1.0))
 
+
+@patch("transformers.AutoTokenizer.from_pretrained")
+@patch("transformers.AutoModelForCausalLM.from_pretrained")
+@patch("peft.PeftModel.from_pretrained")
+def test_multi_adapter_ties_and_dare_float16(mock_peft_from_pretrained, mock_base_from_pretrained, mock_tok_from_pretrained, tmp_path):
+    import torch
+    import torch.nn as nn
+
+    mock_tok_from_pretrained.return_value = MagicMock()
+    mock_base_from_pretrained.return_value = MagicMock()
+
+    for method in ("ties", "dare"):
+        p_a = nn.Parameter(torch.ones(2, 4, dtype=torch.float16))
+        p_b = nn.Parameter(torch.linspace(-1.0, 1.0, 8, dtype=torch.float16).reshape(4, 2))
+        mock_peft = MagicMock()
+        mock_peft.named_parameters.return_value = [
+            ("base_model.model.layer.lora_A.weight", p_a),
+            ("base_model.model.layer.lora_B.weight", p_b),
+        ]
+        mock_to = MagicMock()
+        mock_to.to.return_value = mock_peft
+        mock_peft_from_pretrained.side_effect = [mock_to]
+
+        ad = tmp_path / f"ad_{method}"
+        ad.mkdir()
+        merger = BonsaiMerger(
+            base_model="test-base",
+            adapter_paths=[str(ad)],
+            weights=[0.5],
+            method=method,
+            density=0.5,
+            output_dir=str(tmp_path / f"out_{method}"),
+            device="cpu"
+        )
+        merger.merge()
+        assert p_b.data.dtype == torch.float16
+
+

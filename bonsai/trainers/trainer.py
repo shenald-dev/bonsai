@@ -122,6 +122,11 @@ class BonsaiTrainer:
                 labels[:prompt_len] = -100
                 labels[attention_mask == 0] = -100
 
+                # Skip samples whose entire sequence was masked (e.g. prompt exceeded max_seq_len),
+                # which would otherwise produce NaN loss and corrupt LoRA weights.
+                if not (labels != -100).any().item():
+                    continue
+
                 tokenized_samples.append({
                     "input_ids": input_ids,
                     "attention_mask": attention_mask,
